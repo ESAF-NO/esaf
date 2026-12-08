@@ -554,6 +554,17 @@ async function seedDemo() {
     linkedinUrl: '',
     note: '',
   })
+  // Nils står i kullisten med en annen adresse. Admin får profilen anbefalt ut fra
+  // navn og kull, så forespørselen ikke godkjennes som en ny person ved en feil.
+  const [nilsListed] = await db
+    .insert(person)
+    .values({ fullName: 'Nils Nyregistrert', source: 'import' })
+    .returning({ id: person.id })
+  await db.insert(membership).values({ personId: nilsListed!.id, status: 'active' })
+  await db.insert(personCohort).values({ personId: nilsListed!.id, cohortId: cohortId.get(2020)! })
+  await db
+    .insert(personEmail)
+    .values({ email: 'nils@ntnu.example.test', personId: nilsListed!.id, source: 'import' })
   const nils = await loadViewer(db, await createLogin('nils', 'nils@example.test'))
   await submitAccessRequest(db, nils, {
     profilePersonId: null,

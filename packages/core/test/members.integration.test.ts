@@ -274,6 +274,90 @@ describe.skipIf(!url)('tilgangsgrensen mot Postgres', () => {
     expect(members.find((m) => m.fullName === 'Uten Epost')?.claimed).toBe(true)
   })
 
+  it('står personen trolig i kullisten, anbefales profilen, og ny person krever bekreftelse', async () => {
+    await importSheet(sheet)
+    const admin = await setupAdmin()
+    const profile = (await listActiveMembers(db, admin)).find((m) => m.fullName === 'Uten Epost')!
+    const ask = async (name: string, fullName: string, graduationYear: number | null) => {
+      const viewer = await loadViewer(db, await createAccount(name))
+      await submitAccessRequest(db, viewer, request({ fullName, graduationYear }))
+      return (await listAccessRequests(db, admin)).find((r) => r.email === `${name}@example.test`)!
+    }
+
+    // Samme navn i samme kull: profilen er det klare valget.
+    const same = await ask('same', 'Uten Epost', 2015)
+    expect(same.suggestions).toMatchObject([{ personId: profile.personId, likely: true }])
+    expect(same.recommendedPersonId).toBe(profile.personId)
+    await expect(
+      decideAccessRequest(db, admin, { requestId: same.id, decision: 'approve' }),
+    ).rejects.toThrow('Uten Epost (ES 2015) står allerede i kullisten')
+    await expect(
+      decideAccessRequest(db, admin, {
+        requestId: same.id,
+        decision: 'approve',
+        profilePersonId: null,
+      }),
+    ).rejects.toThrow('trolig samme person')
+
+    // Mellomnavn, aksent og nabokull: trolig samme person, men ikke sikkert nok til å velge.
+    const middle = await ask('middle', 'Ûten Johan Epost', 2016)
+    expect(middle.suggestions).toMatchObject([{ personId: profile.personId, likely: true }])
+    expect(middle.recommendedPersonId).toBeNull()
+
+    // Samme navn langt unna i tid: et forslag, men ingen grunn til å stoppe.
+    const far = await ask('far', 'Uten Epost', 2024)
+    expect(far.suggestions).toMatchObject([{ personId: profile.personId, likely: false }])
+    expect(far.recommendedPersonId).toBeNull()
+    await decideAccessRequest(db, admin, { requestId: far.id, decision: 'approve' })
+
+    // Admin bekrefter at det er en annen person, og det står i loggen.
+    await decideAccessRequest(db, admin, {
+      requestId: middle.id,
+      decision: 'approve',
+      profilePersonId: null,
+      newPerson: true,
+    })
+    const [approved] = await db
+      .select({ details: schema.auditEvent.details })
+      .from(schema.auditEvent)
+      .where(sql`${schema.auditEvent.details}->>'requestId' = ${middle.id}`)
+    expect(approved!.details).toMatchObject({
+      profilePersonId: null,
+      notProfiles: [profile.personId],
+    })
+
+    // Den første kobles til profilen fra kullisten, slik anbefalt.
+    await decideAccessRequest(db, admin, {
+      requestId: same.id,
+      decision: 'approve',
+      profilePersonId: same.recommendedPersonId,
+    })
+    const members = await listActiveMembers(db, admin)
+    expect(members.find((m) => m.personId === profile.personId)?.claimed).toBe(true)
+    expect(members.filter((m) => m.fullName === 'Uten Epost')).toHaveLength(2)
+  })
+
+  it('profilen personen valgte selv kan ikke byttes mot ny person uten bekreftelse', async () => {
+    await importSheet(sheet)
+    const admin = await setupAdmin()
+    const profile = await personByEmail('kulliste@example.test')
+    const viewer = await loadViewer(db, await createAccount('Kulliste'))
+    await submitAccessRequest(
+      db,
+      viewer,
+      request({ profilePersonId: profile!.id, fullName: 'Fra Kulliste' }),
+    )
+    const [open] = await listAccessRequests(db, admin)
+    expect(open!.recommendedPersonId).toBe(profile!.id)
+    await expect(
+      decideAccessRequest(db, admin, {
+        requestId: open!.id,
+        decision: 'approve',
+        profilePersonId: null,
+      }),
+    ).rejects.toThrow('trolig samme person')
+  })
+
   it('avslag gir ingen tilgang, og forespørselen kan ikke sendes på nytt', async () => {
     const admin = await setupAdmin()
     const id = await createAccount('Avvist')

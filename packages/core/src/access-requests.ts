@@ -16,6 +16,7 @@ import { AccessDeniedError, DomainError } from './errors.ts'
 import { ensurePersonForVerifiedUser, linkAccountInTx, normalizeEmail, type Tx } from './members.ts'
 import { notifyMemberApproved } from './notifications.ts'
 import { normalizeLinkedinUrl } from './profiles.ts'
+import { normalizePersonName } from './validation.ts'
 
 const {
   accessRequest,
@@ -243,6 +244,17 @@ export type CandidateProfile = ProfileRef & {
   phoneHidden: boolean
 }
 
+/** Et forslag til hvem søkeren er i kullisten. */
+export type SuggestedProfile = CandidateProfile & {
+  /**
+   * Samme navn (det ene navnet har alle ordene i det andre, som «Ola Nordmann» og
+   * «Ola Johan Nordmann») i oppgitt kull eller et nabokull, eller der kull mangler.
+   * Da er det nesten sikkert samme person, og å godkjenne som ny person lager et
+   * duplikat. `decideAccessRequest` krever da `newPerson: true`.
+   */
+  likely: boolean
+}
+
 export type AccessRequestView = {
   id: string
   status: AccessRequestStatus
@@ -262,8 +274,14 @@ export type AccessRequestView = {
    * registreringen (godkjenning flytter registreringsadressen til profilen).
    */
   emailOnProfile: boolean
-  /** Profiler med likt navn (samme kull først), når personen ikke fant seg selv. */
-  suggestions: CandidateProfile[]
+  /** Profiler med likt navn (sannsynlige og samme kull først), når personen ikke fant seg selv. */
+  suggestions: SuggestedProfile[]
+  /**
+   * Profilen admin nesten sikkert skal koble til: den personen valgte selv, eller
+   * det eneste sannsynlige forslaget (`likely`) i kullet personen oppga. Null når
+   * det ikke er noe klart valg, og admin må velge selv.
+   */
+  recommendedPersonId: string | null
   /**
    * For godkjente: den siste velkomsten på e-post («Du er med i ESAF») og hvordan
    * det gikk, eller null om ingen er sendt (e-postloggen begynte 3. november 2026).
@@ -284,11 +302,70 @@ export type AccessRequestView = {
 /** Så lenge venter vi på den automatiske velkomsten før admin får sende den selv. */
 export const WELCOME_PENDING_MS = 5 * 60 * 1000
 
-const fold = (s: string) => s.toLocaleLowerCase('nb').normalize('NFD').replace(/[̀-ͯ]/g, '')
+/** Ordene i et navn uten aksenter og tegn, så «Müller» treffer «Muller» og «Espen A.» treffer «Espen». */
 const words = (s: string) =>
-  fold(s)
-    .split(/[\s-]+/)
+  normalizePersonName(s)
+    .split(' ')
     .filter((w) => w.length > 1)
+
+/** Alle ordene i det korteste navnet står i det lengste, og det er minst to av dem. */
+function sameName(a: string[], b: string[]) {
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a]
+  return short.length >= 2 && short.every((w) => long.includes(w))
+}
+
+/** Kullene passer: samme kull eller et nabokull, eller kull mangler på en av sidene. */
+const cohortFits = (year: number | null, years: number[]) =>
+  year === null || !years.length || years.some((y) => Math.abs(y - year) <= 1)
+
+type NameCandidate = { id: string; sameName: boolean }
+
+/**
+ * Profiler uten konto med navn som ligner: alle med samme navn, og ellers de med
+ * flest ord felles, til sammen minst åtte. Regnes ut her, ikke i SQL, så «Müller»
+ * også treffer «Muller».
+ */
+function nameCandidates(
+  fullName: string,
+  unclaimed: { id: string; fullName: string }[],
+): NameCandidate[] {
+  const wanted = words(fullName)
+  if (!wanted.length) return []
+  return unclaimed
+    .map((p) => {
+      const have = words(p.fullName)
+      return {
+        id: p.id,
+        score: wanted.filter((w) => have.includes(w)).length,
+        sameName: sameName(wanted, have),
+      }
+    })
+    .filter((p) => p.score >= Math.min(2, wanted.length))
+    .sort((a, b) => Number(b.sameName) - Number(a.sameName) || b.score - a.score)
+    .filter((p, i) => p.sameName || i < 8)
+    .map(({ id, sameName }) => ({ id, sameName }))
+}
+
+const unclaimedNames = (db: Db | Tx) =>
+  db.select({ id: person.id, fullName: person.fullName }).from(person).where(isNull(person.userId))
+
+/**
+ * Profiler uten konto som nesten sikkert er søkeren: den søkeren selv valgte, og
+ * de med samme navn i et kull som passer. Å godkjenne som ny person lager da et
+ * duplikat.
+ */
+async function likelyProfiles(db: Db | Tx, request: RequestRow): Promise<ProfileRef[]> {
+  const unclaimed = await unclaimedNames(db)
+  const ids = nameCandidates(request.fullName, unclaimed)
+    .filter((c) => c.sameName)
+    .map((c) => c.id)
+  const chosen = request.profilePersonId
+  if (chosen && unclaimed.some((p) => p.id === chosen)) ids.unshift(chosen)
+  const refs = await profileRefs(db, ids)
+  return [...refs.values()]
+    .filter((r) => r.personId === chosen || cohortFits(request.graduationYear, r.years))
+    .map((r) => publicRef(r)!)
+}
 
 /** Forespørsler til admin, med det som er bevist og forslag til hvem det kan være. */
 export async function listAccessRequests(
@@ -306,33 +383,19 @@ export async function listAccessRequests(
     .limit(100)
   if (!rows.length) return []
 
-  // Navnelikhet regnes ut her, ikke i SQL, så «Müller» også treffer «Muller».
-  const unclaimed = rows.some((r) => !r.request.profilePersonId)
-    ? await db
-        .select({ id: person.id, fullName: person.fullName })
-        .from(person)
-        .where(isNull(person.userId))
-    : []
-  const suggestionIds = new Map<string, string[]>()
+  const unclaimed = rows.some((r) => !r.request.profilePersonId) ? await unclaimedNames(db) : []
+  const candidatesOf = new Map<string, NameCandidate[]>()
   for (const { request } of rows) {
     if (request.profilePersonId) continue
-    const wanted = words(request.fullName)
-    const scored = unclaimed
-      .map((p) => {
-        const have = words(p.fullName)
-        return { id: p.id, score: wanted.filter((w) => have.includes(w)).length }
-      })
-      .filter((p) => p.score >= Math.min(2, wanted.length))
-      .sort((a, b) => b.score - a.score)
-    suggestionIds.set(
-      request.id,
-      scored.slice(0, 8).map((p) => p.id),
-    )
+    candidatesOf.set(request.id, nameCandidates(request.fullName, unclaimed))
   }
 
   const chosen = rows.flatMap((r) => (r.request.profilePersonId ? [r.request.profilePersonId] : []))
   const [refs, onProfile] = await Promise.all([
-    profileRefs(db, [...chosen, ...[...suggestionIds.values()].flat()]),
+    profileRefs(db, [
+      ...chosen,
+      ...[...candidatesOf.values()].flatMap((list) => list.map((c) => c.id)),
+    ]),
     chosen.length
       ? db
           .select({ email: personEmail.email, personId: personEmail.personId })
@@ -420,6 +483,13 @@ export async function listAccessRequests(
   return rows.map(({ request, email }) => {
     const address = normalizeEmail(email)
     const year = request.graduationYear
+    const inYear = (p: ProfileRef) => year !== null && p.years.includes(year)
+    const candidates: SuggestedProfile[] = (candidatesOf.get(request.id) ?? []).map((c) => {
+      const ref = refs.get(c.id)!
+      return { ...ref, likely: c.sameName && cohortFits(year, ref.years) }
+    })
+    // Bare ett sannsynlig treff i kullet personen oppga: det er nesten sikkert dem.
+    const sure = candidates.filter((c) => c.likely && inYear(c))
     return {
       id: request.id,
       status: request.status,
@@ -434,14 +504,13 @@ export async function listAccessRequests(
       emailOnProfile: onProfile.some(
         (e) => e.personId === request.profilePersonId && e.email === address,
       ),
-      suggestions: (suggestionIds.get(request.id) ?? [])
-        .map((id) => refs.get(id)!)
+      suggestions: candidates
         .sort(
-          (a, b) =>
-            Number(year !== null && b.years.includes(year)) -
-            Number(year !== null && a.years.includes(year)),
+          (a, b) => Number(b.likely) - Number(a.likely) || Number(inYear(b)) - Number(inYear(a)),
         )
         .slice(0, 4),
+      recommendedPersonId:
+        request.profilePersonId ?? (sure.length === 1 ? sure[0]!.personId : null),
       welcomeEmail: welcomeOf.get(request.userId) ?? null,
       welcomePending: welcomeQueued.has(request.userId),
     }
@@ -588,12 +657,20 @@ async function approveInTx(
 
 /**
  * Admin godkjenner eller avslår. Ved godkjenning kan admin velge en annen profil
- * enn den personen valgte (`profilePersonId`), eller ingen (`null`).
+ * enn den personen valgte (`profilePersonId`), eller ingen (`null`). Uten profil
+ * blir personen en ny person. Står personen trolig i kullisten allerede (samme
+ * navn i et kull som passer, eller profilen personen valgte selv), avvises det
+ * med mindre admin har bekreftet at det er en annen person (`newPerson: true`).
  */
 export async function decideAccessRequest(
   db: Db,
   viewer: Viewer,
-  input: { requestId: string; decision: 'approve' | 'reject'; profilePersonId?: string | null },
+  input: {
+    requestId: string
+    decision: 'approve' | 'reject'
+    profilePersonId?: string | null
+    newPerson?: boolean
+  },
 ): Promise<void> {
   assertCan(viewer, 'members.review')
   await db.transaction(async (tx) => {
@@ -634,12 +711,26 @@ export async function decideAccessRequest(
 
     const profilePersonId =
       input.profilePersonId === undefined ? request.profilePersonId : input.profilePersonId
+    const likely = profilePersonId === null ? await likelyProfiles(tx, request) : []
+    if (likely.length && input.newPerson !== true) {
+      const names = likely
+        .map((p) => (p.years.length ? `${p.fullName} (ES ${p.years.join(', ')})` : p.fullName))
+        .join(' og ')
+      throw new DomainError(
+        `${names} står allerede i kullisten og er trolig samme person. Koble forespørselen til profilen, eller bekreft at det er en annen person.`,
+      )
+    }
     const personId = await approveInTx(tx, request, applicant.id, profilePersonId, viewer.personId)
     await tx.insert(auditEvent).values({
       actorPersonId: viewer.personId,
       action: 'access.approve',
       subjectPersonId: personId,
-      details: { requestId: request.id, profilePersonId },
+      details: {
+        requestId: request.id,
+        profilePersonId,
+        // Admin bekreftet at det er en annen person enn disse profilene.
+        ...(likely.length && { notProfiles: likely.map((p) => p.personId) }),
+      },
     })
   })
 }

@@ -57,6 +57,7 @@ export {
   type AccessState,
   type CandidateProfile,
   type ProfileRef,
+  type SuggestedProfile,
 } from './access-requests.ts'
 export {
   acceptInvitation,

@@ -112,7 +112,9 @@ export function registerAccountTools(server: McpServer, ctx: ToolContext) {
     title: 'List access requests',
     description:
       'Requests for access from people who signed up themselves (only possible with an e-mail provider). ' +
-      'Shows what is actually verified: emailOnProfile=true means the verified address is on the chosen cohort-list profile.',
+      'Shows what is actually verified: emailOnProfile=true means the verified address is on the chosen cohort-list profile. ' +
+      'When the person did not pick a profile, `suggestions` lists unclaimed profiles with a similar name; `likely=true` ' +
+      'means the same name in a fitting cohort, and `recommendedPersonId` is the profile to link when there is one clear match.',
     input: z.object({ status: z.enum(['open', 'approved', 'rejected']).default('open') }),
     effect: 'read',
     run: ({ status }, ctx) => listAccessRequests(ctx.db, ctx.viewer, status),
@@ -123,7 +125,9 @@ export function registerAccountTools(server: McpServer, ctx: ToolContext) {
     title: 'Approve or reject access request',
     description:
       'Approve (optionally linking the account to an unclaimed profile with profilePersonId) or reject an access request. ' +
-      'Without strong evidence (emailOnProfile), verify the person first, e.g. by phone.',
+      'Without strong evidence (emailOnProfile), verify the person first, e.g. by phone. ' +
+      'Link to the cohort-list profile whenever the person is on it: approving without a profile creates a new person, ' +
+      'and is refused while a likely profile exists unless newPerson=true.',
     input: z.object({
       requestId: id('The request'),
       decision: z.enum(['approve', 'reject']),
@@ -132,6 +136,12 @@ export function registerAccountTools(server: McpServer, ctx: ToolContext) {
         .nullable()
         .optional()
         .describe('Unclaimed profile to link the account to.'),
+      newPerson: z
+        .boolean()
+        .optional()
+        .describe(
+          'Approve as a new person even though a likely profile exists. Only after the admin has confirmed it is someone else.',
+        ),
     }),
     effect: 'write',
     run: async (args, ctx) => {

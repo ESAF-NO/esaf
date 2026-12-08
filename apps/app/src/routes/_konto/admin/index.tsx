@@ -129,6 +129,8 @@ type Option = {
   phone: string | null
   /** Skjult for medlemmer. Admin ser det likevel, for å ringe og sjekke. */
   phoneHidden: boolean
+  /** Profilen personen valgte, eller samme navn i et kull som passer: nesten sikkert personen. */
+  likely: boolean
 }
 
 function Signal({ tone, children }: { tone: 'ok' | 'strong' | 'warn'; children: ReactNode }) {
@@ -162,24 +164,34 @@ function RequestCard({ request: r }: { request: AccessRequestView }) {
     years: number[]
     phone: string | null
     phoneHidden: boolean
+    likely?: boolean
   }): Option => ({
     personId: p.personId,
     fullName: p.fullName,
     years: p.years,
     phone: p.phone,
     phoneHidden: p.phoneHidden,
+    likely: p.likely ?? false,
   })
   const [options, setOptions] = useState<Option[]>(() =>
-    [...(r.profile ? [r.profile] : []), ...r.suggestions].map(toOption),
+    [...(r.profile ? [{ ...r.profile, likely: true }] : []), ...r.suggestions].map(toOption),
   )
-  const [selected, setSelected] = useState<string | null>(r.profile?.personId ?? null)
+  // Den klare profilen er valgt fra start. Finnes det forslag uten et klart valg,
+  // må admin velge selv, også for å godkjenne som ny person. Ellers lages lett et
+  // duplikat av en som allerede står i kullisten.
+  const [selected, setSelected] = useState<string | null | undefined>(
+    r.recommendedPersonId ?? (r.suggestions.length ? undefined : null),
+  )
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const profilesLabel = useId()
   const chosen = options.find((o) => o.personId === selected) ?? null
   const strong = r.emailOnProfile && selected === r.profile?.personId
+  const likely = options.filter((o) => o.likely)
+  const duplicate = selected === null && likely.length > 0
 
   async function decide(decision: 'approve' | 'reject') {
+    if (decision === 'approve' && selected === undefined) return
     setBusy(true)
     setError(null)
     try {
@@ -187,7 +199,11 @@ function RequestCard({ request: r }: { request: AccessRequestView }) {
         data: {
           requestId: r.id,
           decision,
-          ...(decision === 'approve' && { profilePersonId: selected }),
+          // «Ny person» er et bevisst valg: admin har sett advarselen om profilene over.
+          ...(decision === 'approve' && {
+            profilePersonId: selected,
+            newPerson: selected === null,
+          }),
         },
       })
       await router.invalidate()
@@ -272,6 +288,15 @@ function RequestCard({ request: r }: { request: AccessRequestView }) {
                 option={o}
                 selected={selected === o.personId}
                 verified={r.emailOnProfile && o.personId === r.profile?.personId}
+                hint={
+                  o.personId === r.profile?.personId
+                    ? 'Valgt av personen'
+                    : o.likely
+                      ? r.graduationYear !== null && o.years.includes(r.graduationYear)
+                        ? 'Samme navn og kull'
+                        : 'Samme navn'
+                      : null
+                }
                 onSelect={() => setSelected(o.personId)}
               />
             ))}
@@ -291,11 +316,21 @@ function RequestCard({ request: r }: { request: AccessRequestView }) {
                 <span className="grid size-8 place-items-center rounded-full bg-stone-100 text-stone-500">
                   <UserPlus className="size-4" aria-hidden />
                 </span>
-                Ingen profil. Godkjenn som ny person
+                {options.length ? 'Ingen av disse.' : 'Ingen profil.'} Godkjenn som ny person
                 {r.graduationYear ? ` i ES ${r.graduationYear}` : ''}.
               </button>
             </li>
           </ul>
+          {duplicate && (
+            <p className="mt-2.5 flex gap-2.5 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900 ring-1 ring-amber-600/20 ring-inset">
+              <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-500" aria-hidden />
+              <span>
+                {likely.map((o) => o.fullName).join(' og ')} står allerede i kullisten og er trolig
+                samme person. Godkjenner du som ny person, blir det to profiler for samme person.
+                Velg profilen over, med mindre du vet at det er en annen.
+              </span>
+            </p>
+          )}
           <form onSubmit={search} className="mt-2.5 flex gap-2">
             <Input
               name="query"
@@ -312,17 +347,28 @@ function RequestCard({ request: r }: { request: AccessRequestView }) {
         </div>
 
         {error && <ErrorText>{error}</ErrorText>}
-        <div className="flex flex-wrap justify-end gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {selected === undefined && (
+            <p className="mr-auto text-sm text-stone-500">
+              Velg hvem det er i kullisten, eller ny person.
+            </p>
+          )}
           <Button variant="secondary" disabled={busy} onClick={() => decide('reject')}>
             <X className="size-4" aria-hidden /> Avslå
           </Button>
           <Button
             variant={strong ? 'brand' : 'primary'}
-            disabled={busy}
+            disabled={busy || selected === undefined}
             onClick={() => decide('approve')}
           >
             <Check className="size-4" aria-hidden />
-            {chosen ? `Godkjenn som ${chosen.fullName}` : 'Godkjenn som ny person'}
+            {chosen
+              ? `Godkjenn som ${chosen.fullName}`
+              : selected === null
+                ? duplicate
+                  ? 'Godkjenn som ny person likevel'
+                  : 'Godkjenn som ny person'
+                : 'Godkjenn'}
           </Button>
         </div>
       </div>
@@ -334,11 +380,14 @@ function ProfileOption({
   option: o,
   selected,
   verified,
+  hint,
   onSelect,
 }: {
   option: Option
   selected: boolean
   verified: boolean
+  /** Hvorfor profilen trolig er personen, når e-posten ikke viser det. */
+  hint: string | null
   onSelect: () => void
 }) {
   return (
@@ -359,10 +408,16 @@ function ProfileOption({
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1.5 text-sm font-medium text-stone-950">
             <span className="truncate">{o.fullName}</span>
-            {verified && (
+            {verified ? (
               <span className="rounded-full bg-emerald-50 px-1.5 py-px text-[11px] font-medium text-emerald-700 ring-1 ring-emerald-600/15 ring-inset">
                 Samme e-post
               </span>
+            ) : (
+              hint && (
+                <span className="shrink-0 rounded-full bg-stone-100 px-1.5 py-px text-[11px] font-medium text-stone-600 ring-1 ring-stone-300 ring-inset">
+                  {hint}
+                </span>
+              )
             )}
           </span>
           <span className="block text-xs text-stone-500">
@@ -394,6 +449,8 @@ function ProfileOption({
 
 function DecidedRow({ request: r }: { request: AccessRequestView }) {
   const approved = r.status === 'approved'
+  // Godkjent som ny person, men en profil uten konto i kullisten har samme navn og kull.
+  const twin = r.profile ? null : r.suggestions.find((s) => s.likely)
   return (
     <div className="flex items-center gap-3.5 px-4 py-3">
       <Avatar name={r.fullName} size="sm" muted={!approved} />
@@ -403,6 +460,21 @@ function DecidedRow({ request: r }: { request: AccessRequestView }) {
         </p>
         <p className="truncate text-xs text-stone-500">{r.email}</p>
         {approved && <WelcomeStatus request={r} />}
+        {approved && twin && (
+          <p className="mt-1 flex items-center gap-1 text-xs text-amber-800">
+            <AlertTriangle className="size-3.5 shrink-0 text-amber-500" aria-hidden />
+            <span>
+              Står trolig også i kullisten som {twin.fullName}.{' '}
+              <Link
+                to="/admin/gjennomgang"
+                search={{ del: 'personer' }}
+                className="font-medium text-brand-700 hover:underline"
+              >
+                Slå sammen
+              </Link>
+            </span>
+          </p>
+        )}
       </div>
       <span
         className={cx(

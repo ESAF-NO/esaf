@@ -41,6 +41,7 @@ export const decideRequest = createServerFn({ method: 'POST' })
       requestId: z.uuid(),
       decision: z.enum(['approve', 'reject']),
       profilePersonId: z.uuid().nullable().optional(),
+      newPerson: z.boolean().optional(),
     }),
   )
   .handler(({ data }) => run((viewer) => decideAccessRequest(db, viewer, data)))

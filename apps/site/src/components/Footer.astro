@@ -8,7 +8,9 @@ const year = new Date().getFullYear()
     <p>
       <strong>{siteConfig.name}</strong> – {siteConfig.fullName}
     </p>
-    <p>© {year}</p>
+    <p>
+      <a href="/personvern">Personvern</a> · © {year}
+    </p>
   </div>
 </footer>
 
@@ -30,5 +32,8 @@ const year = new Date().getFullYear()
   }
   strong {
     color: var(--ink);
+  }
+  a {
+    color: inherit;
   }
 </style>

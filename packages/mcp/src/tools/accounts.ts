@@ -114,7 +114,11 @@ export function registerAccountTools(server: McpServer, ctx: ToolContext) {
       'Requests for access from people who signed up themselves (only possible with an e-mail provider). ' +
       'Shows what is actually verified: emailOnProfile=true means the verified address is on the chosen cohort-list profile. ' +
       'When the person did not pick a profile, `suggestions` lists unclaimed profiles with a similar name; `likely=true` ' +
-      'means the same name in a fitting cohort, and `recommendedPersonId` is the profile to link when there is one clear match.',
+      'means the same name in a fitting cohort, and `recommendedPersonId` is the profile to link when there is one clear match. ' +
+      '`ownDomain` is set when the address is on a domain someone owns (not Gmail, Outlook, NTNU etc.); a lapsed domain can be ' +
+      're-registered by someone else, so emailOnProfile is weaker then. `origin` is where the request was last sent from ' +
+      '(IP, Cloudflare country code where T1 is Tor, User-Agent) and `sameIp` lists other requests from the same IP; ' +
+      'it is personal data, cleared 90 days after the decision, so do not repeat it beyond what the decision needs.',
     input: z.object({ status: z.enum(['open', 'approved', 'rejected']).default('open') }),
     effect: 'read',
     run: ({ status }, ctx) => listAccessRequests(ctx.db, ctx.viewer, status),

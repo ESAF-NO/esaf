@@ -5,7 +5,7 @@ import {
   type EmailStatus,
   type MemberRole,
 } from '@esaf/db'
-import { and, asc, desc, eq, inArray, isNull, ne } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, ne, or } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { z } from 'zod'
 import { accessLevel, assertCan, assertMember, type Viewer } from './access.ts'
@@ -131,6 +131,67 @@ async function profileRefs(db: Db | Tx, ids: string[]) {
 const publicRef = (ref: ProfileRef | undefined): ProfileRef | null =>
   ref ? { personId: ref.personId, fullName: ref.fullName, years: ref.years } : null
 
+/**
+ * E-posttjenester der adressen tilhører personen så lenge kontoen finnes, og
+ * NTNU, som ikke gir bort gamle adresser. Alt annet er et domene noen eier og kan
+ * miste.
+ */
+const SHARED_EMAIL_DOMAINS = new Set([
+  'gmail.com',
+  'googlemail.com',
+  'outlook.com',
+  'outlook.no',
+  'hotmail.com',
+  'hotmail.no',
+  'live.com',
+  'live.no',
+  'msn.com',
+  'icloud.com',
+  'me.com',
+  'mac.com',
+  'yahoo.com',
+  'yahoo.no',
+  'proton.me',
+  'protonmail.com',
+  'pm.me',
+  'online.no',
+  'aol.com',
+  'gmx.com',
+  'gmx.net',
+  'ntnu.no',
+  'stud.ntnu.no',
+])
+
+/** Domenet i adressen, eller null når det er en kjent e-posttjeneste. */
+export function ownDomain(email: string): string | null {
+  const domain = email.split('@').at(-1)?.toLowerCase() ?? ''
+  return domain && !SHARED_EMAIL_DOMAINS.has(domain) ? domain : null
+}
+
+/**
+ * Tømmer IP, land og User-Agent på forespørsler som ble behandlet for mer enn
+ * `ORIGIN_RETENTION_DAYS` dager siden. Da er de ikke lenger til hjelp for admin.
+ */
+export async function pruneAccessRequestOrigins(db: Db, now = new Date()): Promise<number> {
+  const cutoff = new Date(now.getTime() - ORIGIN_RETENTION_DAYS * 24 * 60 * 60 * 1000)
+  const cleared = await db
+    .update(accessRequest)
+    .set({ ipAddress: null, country: null, userAgent: null })
+    .where(
+      and(
+        ne(accessRequest.status, 'open'),
+        lt(accessRequest.decidedAt, cutoff),
+        or(
+          isNotNull(accessRequest.ipAddress),
+          isNotNull(accessRequest.country),
+          isNotNull(accessRequest.userAgent),
+        ),
+      ),
+    )
+    .returning({ id: accessRequest.id })
+  return cleared.length
+}
+
 /** Hvor langt den innloggede har kommet. Viser bare profilen som hører til kontoens egen adresse. */
 export async function getAccessState(db: Db, viewer: Viewer): Promise<AccessState> {
   assertVerified(viewer)
@@ -186,11 +247,39 @@ export const accessRequestInput = z.object({
 
 export type AccessRequestInput = z.input<typeof accessRequestInput>
 
+/**
+ * Hvor forespørselen ble sendt fra, slik serveren så den. Settes av appen ut fra
+ * forespørselen, aldri fra det søkeren skriver.
+ */
+export type RequestOrigin = {
+  /** Klientens IP-adresse. */
+  ipAddress: string | null
+  /** Landet Cloudflare slår opp for adressen (`CF-IPCountry`). `T1` betyr Tor. */
+  country: string | null
+  /** Nettleserens User-Agent. */
+  userAgent: string | null
+}
+
+/** Så lenge etter at en forespørsel er behandlet beholdes IP, land og User-Agent. */
+export const ORIGIN_RETENTION_DAYS = 90
+
+/** Rydder opphavet før det lagres: Cloudflare bruker `XX` for ukjent land. */
+function cleanOrigin(origin: RequestOrigin | undefined) {
+  if (!origin) return {}
+  const country = origin.country?.trim().toUpperCase() ?? ''
+  return {
+    ipAddress: origin.ipAddress?.trim().slice(0, 64) || null,
+    country: /^[A-Z][A-Z0-9]$/.test(country) && country !== 'XX' ? country : null,
+    userAgent: origin.userAgent?.trim().slice(0, 500) || null,
+  }
+}
+
 /** Sender eller oppdaterer forespørselen om tilgang. */
 export async function submitAccessRequest(
   db: Db,
   viewer: Viewer,
   input: AccessRequestInput,
+  origin?: RequestOrigin,
 ): Promise<void> {
   assertVerified(viewer)
   if (accessLevel(viewer) !== 'pending') throw new DomainError('Du har allerede tilgang.')
@@ -219,10 +308,12 @@ export async function submitAccessRequest(
       )
     }
     if (existing?.status === 'approved') throw new DomainError('Du har allerede tilgang.')
+    // Sendes forespørselen på nytt, er det det siste opphavet admin trenger å se.
+    const values = { ...data, ...cleanOrigin(origin) }
     await tx
       .insert(accessRequest)
-      .values({ userId: viewer.userId, ...data })
-      .onConflictDoUpdate({ target: accessRequest.userId, set: data })
+      .values({ userId: viewer.userId, ...values })
+      .onConflictDoUpdate({ target: accessRequest.userId, set: values })
     await tx.update(person).set({ fullName: data.fullName }).where(eq(person.id, viewer.personId))
     await tx.insert(auditEvent).values({
       actorPersonId: viewer.personId,
@@ -276,6 +367,17 @@ export type AccessRequestView = {
   emailOnProfile: boolean
   /** Profiler med likt navn (sannsynlige og samme kull først), når personen ikke fant seg selv. */
   suggestions: SuggestedProfile[]
+  /**
+   * Domenet i adressen når det ikke er en kjent e-posttjeneste (Gmail, Outlook og
+   * lignende) eller NTNU. Et firmadomene kan gå ut og bli kjøpt av andre, som da
+   * kan lage adressen fra kullisten selv. Null for kjente tjenester.
+   */
+  ownDomain: string | null
+  /** Hvor forespørselen sist ble sendt fra. Null-felt når det ikke er kjent eller er ryddet bort. */
+  origin: RequestOrigin & {
+    /** Andre forespørsler fra samme IP-adresse, nyeste først (høyst fem). */
+    sameIp: { fullName: string; email: string; status: AccessRequestStatus }[]
+  }
   /**
    * Profilen admin nesten sikkert skal koble til: den personen valgte selv, eller
    * det eneste sannsynlige forslaget (`likely`) i kullet personen oppga. Null når
@@ -480,6 +582,23 @@ export async function listAccessRequests(
       : []
   const welcomeQueued = new Set(queued.filter((q) => q.payload.emailWelcome).map((q) => q.userId))
 
+  // Flere forespørsler fra samme adresse kan være én person med flere kontoer.
+  const ips = [...new Set(rows.flatMap((r) => (r.request.ipAddress ? [r.request.ipAddress] : [])))]
+  const sharing = ips.length
+    ? await db
+        .select({
+          id: accessRequest.id,
+          ipAddress: accessRequest.ipAddress,
+          fullName: accessRequest.fullName,
+          email: user.email,
+          status: accessRequest.status,
+        })
+        .from(accessRequest)
+        .innerJoin(user, eq(user.id, accessRequest.userId))
+        .where(inArray(accessRequest.ipAddress, ips))
+        .orderBy(desc(accessRequest.createdAt))
+    : []
+
   return rows.map(({ request, email }) => {
     const address = normalizeEmail(email)
     const year = request.graduationYear
@@ -511,6 +630,16 @@ export async function listAccessRequests(
         .slice(0, 4),
       recommendedPersonId:
         request.profilePersonId ?? (sure.length === 1 ? sure[0]!.personId : null),
+      ownDomain: ownDomain(address),
+      origin: {
+        ipAddress: request.ipAddress,
+        country: request.country,
+        userAgent: request.userAgent,
+        sameIp: sharing
+          .filter((s) => s.ipAddress === request.ipAddress && s.id !== request.id)
+          .slice(0, 5)
+          .map((s) => ({ fullName: s.fullName, email: normalizeEmail(s.email), status: s.status })),
+      },
       welcomeEmail: welcomeOf.get(request.userId) ?? null,
       welcomePending: welcomeQueued.has(request.userId),
     }

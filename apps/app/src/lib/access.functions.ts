@@ -12,6 +12,7 @@ import { withViewer as run } from '#/server/access.server.ts'
 import { db } from '#/server/db.server.ts'
 import { mailer } from '#/server/email.server.ts'
 import { env } from '#/server/env.server.ts'
+import { requestOrigin } from '#/server/request-origin.server.ts'
 
 /** Søkerens egen status og eventuelt profilen som har kontoens e-postadresse. */
 export const fetchAccessState = createServerFn({ method: 'GET' }).handler(() =>
@@ -29,7 +30,7 @@ export const sendAccessRequest = createServerFn({ method: 'POST' })
       note: z.string(),
     }),
   )
-  .handler(({ data }) => run((viewer) => submitAccessRequest(db, viewer, data)))
+  .handler(({ data }) => run((viewer) => submitAccessRequest(db, viewer, data, requestOrigin())))
 
 export const fetchAccessRequests = createServerFn({ method: 'GET' })
   .validator(z.object({ status: z.enum(['open', 'approved', 'rejected']) }))

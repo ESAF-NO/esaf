@@ -16,6 +16,7 @@ import {
   loadViewer,
   parseProfileSheet,
   planProfileImport,
+  pruneAccessRequestOrigins,
   searchUnclaimedProfiles,
   submitAccessRequest,
   type AccessRequestInput,
@@ -245,6 +246,60 @@ describe.skipIf(!url)('tilgangsgrensen mot Postgres', () => {
     await expect(
       submitAccessRequest(db, viewer, request({ profilePersonId: other!.id })),
     ).rejects.toThrow('e-postadressen din')
+  })
+
+  it('admin ser hvor forespørselen kom fra, og det ryddes bort etter behandling', async () => {
+    const admin = await setupAdmin()
+    const origin = { ipAddress: '203.0.113.7', country: 'se', userAgent: 'Mozilla/5.0 Safari/605' }
+    const en = await loadViewer(db, await createAccount('En'))
+    await submitAccessRequest(db, en, request({ fullName: 'Person En' }), origin)
+    const to = await loadViewer(db, await createAccount('To'))
+    await submitAccessRequest(db, to, request({ fullName: 'Person To' }), {
+      ...origin,
+      country: 'XX',
+    })
+    const tre = await loadViewer(db, await createAccount('Tre'))
+    await submitAccessRequest(db, tre, request({ fullName: 'Person Tre' }), {
+      ipAddress: '198.51.100.1',
+      country: 'T1',
+      userAgent: null,
+    })
+
+    const open = await listAccessRequests(db, admin)
+    const byName = (name: string) => open.find((r) => r.fullName === name)!
+    expect(byName('Person En')).toMatchObject({
+      ownDomain: 'example.test',
+      origin: {
+        ipAddress: '203.0.113.7',
+        country: 'SE',
+        sameIp: [{ fullName: 'Person To', email: 'to@example.test', status: 'open' }],
+      },
+    })
+    // Cloudflare bruker XX for ukjent land.
+    expect(byName('Person To').origin).toMatchObject({
+      country: null,
+      sameIp: [{ fullName: 'Person En' }],
+    })
+    expect(byName('Person Tre').origin).toMatchObject({ country: 'T1', sameIp: [] })
+
+    // Sendt på nytt: det siste opphavet gjelder.
+    await submitAccessRequest(db, en, request({ fullName: 'Person En' }), {
+      ...origin,
+      ipAddress: '192.0.2.9',
+    })
+    expect(
+      (await listAccessRequests(db, admin)).find((r) => r.fullName === 'Person En')!.origin,
+    ).toMatchObject({ ipAddress: '192.0.2.9', sameIp: [] })
+
+    const id = byName('Person En').id
+    await decideAccessRequest(db, admin, { requestId: id, decision: 'reject' })
+    // Åpne forespørsler og nylig behandlede beholdes.
+    expect(await pruneAccessRequestOrigins(db)).toBe(0)
+    const later = new Date(Date.now() + 91 * 24 * 60 * 60 * 1000)
+    expect(await pruneAccessRequestOrigins(db, later)).toBe(1)
+    const [rejected] = await listAccessRequests(db, admin, 'rejected')
+    expect(rejected!.origin).toMatchObject({ ipAddress: null, country: null, userAgent: null })
+    expect((await listAccessRequests(db, admin)).every((r) => r.origin.ipAddress)).toBe(true)
   })
 
   it('admin ser forslag og kan godkjenne som ny person eller koble til en profil', async () => {

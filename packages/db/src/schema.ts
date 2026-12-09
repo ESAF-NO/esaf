@@ -1102,9 +1102,19 @@ export const accessRequest = pgTable(
     decidedByPersonId: uuid().references(() => person.id, { onDelete: 'set null' }),
     /** Når adminene fikk e-post om forespørselen. Null betyr at de ikke har fått det ennå. */
     adminAlertedAt: timestamp({ withTimezone: true }),
+    /**
+     * Hvor forespørselen sist ble sendt fra, så admin kan se om noe skurrer før de
+     * godkjenner: klientens IP-adresse (som Better Auth finner den bak Cloudflare og
+     * Traefik), landet Cloudflare slår opp (ISO 3166-1 alfa-2) og nettleserens
+     * User-Agent. Personopplysninger: tømmes av `pruneAccessRequestOrigins` en tid
+     * etter at forespørselen er behandlet.
+     */
+    ipAddress: text(),
+    country: text(),
+    userAgent: text(),
     ...timestamps,
   },
-  (t) => [index().on(t.status, t.createdAt)],
+  (t) => [index().on(t.status, t.createdAt), index().on(t.ipAddress)],
 )
 
 /**

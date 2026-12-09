@@ -1,0 +1,63 @@
+---
+import Footer from '../components/Footer.astro'
+import Header from '../components/Header.astro'
+import Base from '../layouts/Base.astro'
+import { siteConfig } from '../site.config'
+---
+
+<Base title="Personvern" description="Hvilke opplysninger ESAF lagrer, og hvorfor.">
+  <Header />
+  <main id="innhold">
+    <section class="wrap page" aria-labelledby="personvern-title">
+      <h1 id="personvern-title">Personvern</h1>
+
+      <h2>Medlemsappen</h2>
+      <p>
+        Appen inneholder kullistene: navn, kull, og e-post og telefon fra telefonlista som alumni
+        fylte ut for å dele med hverandre. Bare godkjente medlemmer ser dem, og hver person kan
+        skjule e-post og telefon på profilen sin. Det du legger til selv, som jobb og bilde, vises
+        også bare for medlemmer.
+      </p>
+
+      <h2>Forespørsler om tilgang</h2>
+      <p>
+        Når du ber om tilgang, lagrer vi det du skriver, og IP-adressen, landet og nettleseren du
+        sender fra. Det hjelper styret å stoppe misbruk. Bare styret ser det, og IP-adresse, land og
+        nettleser slettes 90 dager etter at forespørselen er behandlet.
+      </p>
+
+      <h2>Kontakt</h2>
+      <p>
+        Vil du se, rette eller slette opplysningene om deg, kan du skrive til styret
+        {siteConfig.contactEmail ? (
+          <>
+            {' '}
+            på <a href={`mailto:${siteConfig.contactEmail}`}>{siteConfig.contactEmail}</a>.
+          </>
+        ) : (
+          '.'
+        )}
+      </p>
+    </section>
+  </main>
+  <Footer />
+</Base>
+
+<style>
+  .page {
+    max-width: 44rem;
+    padding-block: clamp(4rem, 10vw, 7.5rem);
+  }
+  h1 {
+    margin-bottom: clamp(2rem, 5vw, 3rem);
+  }
+  h2 {
+    margin: 2.5rem 0 0.75rem;
+    font-size: 1.35rem;
+  }
+  p {
+    margin: 0;
+    line-height: 1.6;
+    color: var(--ink-soft);
+  }
+</style>

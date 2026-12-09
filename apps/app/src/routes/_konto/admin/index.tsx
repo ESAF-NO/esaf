@@ -27,6 +27,7 @@ import {
 } from '#/components/ui.tsx'
 import { decideRequest, fetchAccessRequests, resendWelcome } from '#/lib/access.functions.ts'
 import { timeAgo } from '#/lib/format.ts'
+import { countryLabel, describeUserAgent, looksAutomated, TOR } from '#/lib/request-origin.ts'
 import { findUnclaimedProfiles } from '#/lib/members.functions.ts'
 
 export const Route = createFileRoute('/_konto/admin/')({
@@ -264,10 +265,20 @@ function RequestCard({ request: r }: { request: AccessRequestView }) {
               E-postadressen er bekreftet: personen har tilgang til innboksen.
             </Signal>
             {r.profile && r.emailOnProfile ? (
-              <Signal tone="strong">
-                Adressen står i telefonlista på profilen personen valgte. Det er et sterkt tegn på
-                at det er riktig person.
-              </Signal>
+              <>
+                <Signal tone="strong">
+                  Adressen står i telefonlista på profilen personen valgte. Det er et sterkt tegn på
+                  at det er riktig person.
+                </Signal>
+                {r.ownDomain && (
+                  <Signal tone="warn">
+                    Adressen er på et eget domene ({r.ownDomain}), ikke Gmail, Outlook eller
+                    lignende. Et domene kan gå ut og bli kjøpt av noen andre, som da kan lage
+                    adressen fra kullisten selv. Er du usikker på om personen fortsatt har det, så
+                    ring nummeret fra lista.
+                  </Signal>
+                )}
+              </>
             ) : (
               <Signal tone="warn">
                 Adressen står ikke i telefonlista. Navn, kull og LinkedIn kan hvem som helst skrive
@@ -276,6 +287,8 @@ function RequestCard({ request: r }: { request: AccessRequestView }) {
             )}
           </ul>
         </div>
+
+        <Origin request={r} />
 
         <div>
           <p id={profilesLabel} className="text-sm font-medium text-stone-900">
@@ -373,6 +386,66 @@ function RequestCard({ request: r }: { request: AccessRequestView }) {
         </div>
       </div>
     </Card>
+  )
+}
+
+/** Hvor forespørselen ble sendt fra: land, nettleser, IP og andre forespørsler fra samme IP. */
+function Origin({ request: r }: { request: AccessRequestView }) {
+  const { ipAddress, country, userAgent, sameIp } = r.origin
+  // Sendt før dette ble lagret, eller ryddet bort etter at den ble behandlet.
+  if (!ipAddress && !userAgent) return null
+  const abroad = country !== null && country !== 'NO'
+  return (
+    <div>
+      <p className="text-sm font-medium text-stone-900">Hvor forespørselen kom fra</p>
+      <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+        <dt className="text-stone-500">Land</dt>
+        <dd className="text-stone-800">{country ? countryLabel(country) : 'Ukjent'}</dd>
+        <dt className="text-stone-500">Enhet</dt>
+        <dd className="text-stone-800" title={userAgent ?? undefined}>
+          {userAgent ? describeUserAgent(userAgent) : 'Ukjent'}
+        </dd>
+        {ipAddress && (
+          <>
+            <dt className="text-stone-500">IP</dt>
+            <dd className="font-mono text-xs leading-5 break-all text-stone-800">{ipAddress}</dd>
+          </>
+        )}
+      </dl>
+      <ul className="mt-2 space-y-1.5">
+        {country === TOR && (
+          <Signal tone="warn">
+            Sendt gjennom Tor, som skjuler hvor personen er. Sjekk ekstra nøye.
+          </Signal>
+        )}
+        {abroad && country !== TOR && (
+          <Signal tone="ok">
+            Sendt fra utlandet. Mange ES-ere bor ute, men passer det med det du vet om personen?
+          </Signal>
+        )}
+        {looksAutomated(userAgent) && (
+          <Signal tone="warn">Sendt fra et verktøy eller skript, ikke en vanlig nettleser.</Signal>
+        )}
+        {sameIp.length > 0 && (
+          <Signal tone="warn">
+            Samme IP-adresse som{' '}
+            {sameIp
+              .map(
+                (o) =>
+                  `${o.fullName} (${o.email}, ${
+                    o.status === 'open'
+                      ? 'venter'
+                      : o.status === 'approved'
+                        ? 'godkjent'
+                        : 'avslått'
+                  })`,
+              )
+              .join(', ')}
+            . Det kan være samme hjem, kontor eller mobilnett, men også én person med flere kontoer.
+          </Signal>
+        )}
+      </ul>
+    </div>
   )
 }
 

@@ -51,12 +51,16 @@ export {
   getAccessState,
   grantRoleAsOperator,
   listAccessRequests,
+  ORIGIN_RETENTION_DAYS,
+  ownDomain,
+  pruneAccessRequestOrigins,
   submitAccessRequest,
   type AccessRequestInput,
   type AccessRequestView,
   type AccessState,
   type CandidateProfile,
   type ProfileRef,
+  type RequestOrigin,
   type SuggestedProfile,
 } from './access-requests.ts'
 export {

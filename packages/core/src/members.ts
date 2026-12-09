@@ -139,6 +139,8 @@ export type MemberListItem = {
   photo: ProfilePhoto | null
   /** `true` når personen selv har tatt i bruk profilen med en bekreftet konto. */
   claimed: boolean
+  /** Når personen tok i bruk profilen, ellers null. */
+  claimedAt: Date | null
   /** Fra den øverste nåværende erfaringen. */
   jobTitle: string | null
   currentCompany: string | null
@@ -192,6 +194,7 @@ export async function listActiveMembers(
       fullName: person.fullName,
       photoKey: person.photoKey,
       userId: person.userId,
+      claimedAt: person.claimedAt,
       city: person.city,
       studyBackground: person.studyBackground,
       esCompany: company.name,
@@ -222,6 +225,7 @@ export async function listActiveMembers(
       fullName: row.fullName,
       photo: photoUrls(row.photoKey),
       claimed: row.userId !== null,
+      claimedAt: row.userId === null ? null : row.claimedAt,
       ...currentRole(roles),
       city: row.city,
       studyBackground: row.studyBackground,

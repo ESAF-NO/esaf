@@ -14,6 +14,14 @@ export function comparePeople(a: MemberListItem, b: MemberListItem) {
   )
 }
 
+/**
+ * De som sist tok i bruk profilen sin først, så resten som {@link comparePeople}.
+ * Standardrekkefølgen i katalogen.
+ */
+export function compareRecentlyClaimed(a: MemberListItem, b: MemberListItem) {
+  return (b.claimedAt?.getTime() ?? 0) - (a.claimedAt?.getTime() ?? 0) || comparePeople(a, b)
+}
+
 /** Kortet for én person i katalogen og på kullsidene. Hele kortet lenker til profilen. */
 export function PersonCard({ member: m }: { member: MemberListItem }) {
   const headline = [m.jobTitle, m.currentCompany].filter(Boolean).join(' · ')

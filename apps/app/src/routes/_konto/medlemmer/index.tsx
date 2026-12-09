@@ -5,7 +5,7 @@ import { Rocket, Search, SearchX, Sparkles, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { z } from 'zod'
 import { FilterSummary, sameText, tally, ToggleChip } from '#/components/Filters.tsx'
-import { comparePeople, PersonCard } from '#/components/PersonCard.tsx'
+import { compareRecentlyClaimed, PersonCard } from '#/components/PersonCard.tsx'
 import { SearchInput } from '#/components/SearchInput.tsx'
 import { Button, cx, EmptyState, PageHeader, Select, Verified } from '#/components/ui.tsx'
 import { filterMembers } from '#/lib/member-search.ts'
@@ -118,7 +118,7 @@ function People() {
   const results = useMemo(() => {
     const local = filterMembers(members, { q: search.q })
       .filter((m) => matches(m, search))
-      .sort(comparePeople)
+      .sort(compareRecentlyClaimed)
     if (!serverHits) return local
     const byId = new Map(members.map((m) => [m.personId, m]))
     const fromServer = serverHits.flatMap((h) => {
